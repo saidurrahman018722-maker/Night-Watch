@@ -176,7 +176,7 @@ async function callChatCompletion(
   model,
   systemPrompt,
   userContent,
-  { useResponseFormat = true, useReasoningNone = true } = {}
+  { useResponseFormat = true, useReasoningNone = true, timeoutMs = 4800 } = {}
 ) {
   const payload = {
     model,
@@ -202,28 +202,41 @@ async function callChatCompletion(
       Authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(5500),
+    signal: AbortSignal.timeout(Math.max(400, timeoutMs)),
   });
 }
 
-async function callWithResilience(baseUrl, apiKey, model, systemPrompt, userContent) {
+async function callWithResilience(baseUrl, apiKey, model, systemPrompt, userContent, budgetMs = 5000) {
   const url = `${baseUrl.replace(/\/+$/, "")}/chat/completions`;
-  let resp = await callChatCompletion(url, apiKey, model, systemPrompt, userContent);
+  const deadline = Date.now() + budgetMs;
+  let resp = await callChatCompletion(url, apiKey, model, systemPrompt, userContent, {
+    timeoutMs: deadline - Date.now(),
+  });
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
     if (checkAuthFailure(resp.status, errText, apiKey)) return null;
 
+    const remaining = deadline - Date.now();
+    if (remaining < 700) {
+      throw new Error(`LLM HTTP ${resp.status}`);
+    }
+
     if (resp.status === 404 && baseUrl.includes("generativelanguage.googleapis.com") && model !== "gemini-3.5-flash") {
-      resp = await callChatCompletion(url, apiKey, "gemini-3.5-flash", systemPrompt, userContent);
+      resp = await callChatCompletion(url, apiKey, "gemini-3.5-flash", systemPrompt, userContent, {
+        timeoutMs: remaining,
+      });
     } else if (resp.status === 400) {
       resp = await callChatCompletion(url, apiKey, model, systemPrompt, userContent, {
         useResponseFormat: false,
         useReasoningNone: false,
+        timeoutMs: remaining,
       });
     } else if (resp.status === 429) {
       await new Promise((r) => setTimeout(r, 350));
-      resp = await callChatCompletion(url, apiKey, model, systemPrompt, userContent);
+      resp = await callChatCompletion(url, apiKey, model, systemPrompt, userContent, {
+        timeoutMs: deadline - Date.now(),
+      });
     }
 
     if (!resp.ok) {
@@ -815,7 +828,7 @@ function compileFallback(text) {
   return validateCompiledBody(ast) ? ast : null;
 }
 
-async function compileSingleRule(rule, batchMap) {
+async function compileSingleRule(rule, batchMap, skipLLM = false) {
   if (!rule.enabled) {
     return {
       id: rule.id,
@@ -834,7 +847,7 @@ async function compileSingleRule(rule, batchMap) {
     if (!promise) {
       promise = (async () => {
         let res = null;
-        if (isLLMConfigured()) {
+        if (!skipLLM && isLLMConfigured()) {
           try {
             res = await compileWithLLM(rule.text);
           } catch {
@@ -883,16 +896,19 @@ export async function compileRuleset(ruleset) {
   const uncachedEnabled = Array.from(uncachedMap.values());
 
   let batchMap = null;
+  let batchFailed = false;
   if (uncachedEnabled.length > 1 && isLLMConfigured()) {
     try {
       batchMap = await compileBatchWithLLM(uncachedEnabled);
+      if (batchMap.size === 0) batchFailed = true;
     } catch {
       batchMap = null;
+      batchFailed = true;
     }
   }
 
   const compiledRules = await Promise.all(
-    ruleset.rules.map((r) => compileSingleRule(r, batchMap))
+    ruleset.rules.map((r) => compileSingleRule(r, batchMap, batchFailed))
   );
 
   return {
