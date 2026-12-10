@@ -1,0 +1,16 @@
+{
+  "name": "night-watch",
+  "version": "1.0.0",
+  "description": "Night Watch real-time fraud rule engine for Byte City AI Hackathon (RUET CSE Fest 2K27)",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node tests/run_tests.js && node tests/stress_test.js",
+    "test:stress": "node tests/stress_test.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0"
+  }
+}
